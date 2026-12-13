@@ -1101,44 +1101,87 @@ def _mc_version_sort_key(vid: str):
     return (0, 0, 0, 0, vid)
 
 
-def _bmclapi_version_list():
-    """BMCLAPI2 版本清单（launchermeta.mojang.com 被墙时的国内回退）。
+def _manifest_version_list(urls):
+    """从 Mojang 官方/镜像 version_manifest_v2.json 里直接解析版本清单。
 
-    返回与 lib get_available_versions 同结构的列表；每项 url 改写为 BMCLAPI 的
-    单版本 json 地址，使后续安装/校验也走镜像。失败抛异常。
+    urls: 候选 manifest 地址，按顺序逐个尝试。
+    返回与 lib get_available_versions 同结构的列表；每项 url 改写为 BMCLAPI2
+    的单版本 json 地址，使后续安装/校验也走镜像。全部失败抛异常。
     """
     import requests as _rq
-    s = _rq.Session()
-    s.headers["User-Agent"] = "PyMC-Launcher/1.0"
-    s.verify = False
     import urllib3
     urllib3.disable_warnings()
-    data = s.get("https://bmclapi2.bangbang93.com/minecraft/java/versions", timeout=30).json()
-    base = "https://bmclapi2.bangbang93.com/minecraft/java/versions"
-    for item in data:
-        item["url"] = f"{base}/{item['id']}.json"
-    return data
+    last = None
+    for manifest_url in urls:
+        try:
+            s = _rq.Session()
+            s.headers["User-Agent"] = "PyMC-Launcher/1.0"
+            s.verify = False
+            r = s.get(manifest_url, timeout=30)
+            r.raise_for_status()
+            data = r.json()
+        except Exception as exc:
+            last = exc
+            print(f"[mcl] 清单获取失败 {manifest_url}: {exc}", flush=True)
+            continue
+        versions = data.get("versions") or []
+        out = []
+        for item in versions:
+            vid = item.get("id", "")
+            if not vid:
+                continue
+            url = (item.get("url") or "").strip()
+            # 把版本 json 的官方域名换成 BMCLAPI2 镜像（路径相同），
+            # 保证后续下载版本 json / 安装本体也走镜像。
+            if url:
+                url = re.sub(r"^https?://[^/]+/",
+                             "https://bmclapi2.bangbang93.com/", url, count=1)
+            out.append({"id": vid, "type": item.get("type", "release"),
+                        "url": url, "releaseTime": item.get("releaseTime")})
+        if out:
+            return out
+    raise RuntimeError(f"版本清单全部失败: {last}")
+
+
+def _bmclapi_version_list():
+    """BMCLAPI2 版本清单（launchermeta.mojang.com 被墙/废弃时的国内回退）。
+
+    直接镜像官方 version_manifest_v2.json 的同一路径（仅换 host）：
+      https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json
+    返回与 lib get_available_versions 同结构的列表。失败抛异常。
+    """
+    return _manifest_version_list(
+        ["https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json"])
 
 
 def mcl_version_list():
     """可下载版本列表。返回 [(version_id, type, url), ...]。
 
-    优先用 lib 的 Mojang 官方清单；失败（被墙）时回退 BMCLAPI2 镜像。
+    依次尝试：
+      1. lib 的 Mojang 官方清单（lib 内部写死 launchermeta.mojang.com，已废弃、常被墙）
+      2. 官方/镜像 version_manifest_v2.json 直取（piston-meta -> launchermeta -> BMCLAPI2）
+      3. BMCLAPI2 镜像
     排序：release 在前（按版本倒序），snapshot 在后（按版本倒序），老 alpha/beta 沉底。
     """
-    if not MCL_OK:
-        return []
     raw = None
-    try:
-        raw = mcl_get_available_versions(str(MINECRAFT_DIR))
-    except Exception as _e:
-        print(f"[mcl] 官方清单获取失败，回退 BMCLAPI: {_e}", flush=True)
+    if MCL_OK:
+        try:
+            raw = mcl_get_available_versions(str(MINECRAFT_DIR))
+        except Exception as _e:
+            print(f"[mcl] lib 官方清单获取失败，改用直取清单: {_e}", flush=True)
+    else:
+        print("[mcl] minecraft_launcher_lib 不可用，改用直取清单", flush=True)
     if raw is None:
         try:
-            raw = _bmclapi_version_list()
+            # 直接解析官方/镜像 manifest（不再依赖 lib 里写死的废弃域名）
+            raw = _manifest_version_list([MANIFEST_URL, *MANIFEST_MIRRORS])
         except Exception as _e2:
-            print(f"[mcl] BMCLAPI 清单也失败: {_e2}", flush=True)
-            return []
+            print(f"[mcl] manifest 直取失败，回退 BMCLAPI: {_e2}", flush=True)
+            try:
+                raw = _bmclapi_version_list()
+            except Exception as _e3:
+                print(f"[mcl] BMCLAPI 清单也失败: {_e3}", flush=True)
+                return []
     releases, snapshots, others = [], [], []
     for v in raw:
         vid = v.get("id", "")

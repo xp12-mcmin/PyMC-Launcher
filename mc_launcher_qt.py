@@ -57,7 +57,7 @@ LOG_BUFFER = collections.deque(maxlen=3000)
 # ---------------------------------------------------------------------------
 # 版本号 / 自动更新
 # ---------------------------------------------------------------------------
-CURRENT_VERSION = "1.0.2"
+CURRENT_VERSION = "1.0.3"
 GITHUB_REPO = "xp12-mcmin/PyMC-Launcher"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_PROXY = \
@@ -7961,41 +7961,29 @@ class MainWindow(QMainWindow):
                               "陶瓦联机已启动，请在弹出的窗口进行联机操作。")
         
     def _kill_terracotta(self):
-        """【主线程】纯 ctypes 内核级强杀，彻底告别残留。"""
-        import psutil
+        """【主线程】不废话，直接提权，用 taskkill 强杀。"""
         import ctypes
 
-        target_pids = set()
+        self._terra_append_log("正在请求管理员权限执行彻底清理...")
+
+        # 用通配符杀，无视具体版本号名字
+        cmd_str = (
+            'taskkill /F /T /IM "PyMC_TerracottaLauncher.exe" & '
+            'taskkill /F /T /IM "terracotta*.exe"'
+        )
+
         try:
-            for proc in psutil.process_iter(['pid', 'name']):
-                pname = proc.info['name']
-                if pname and ("terracotta" in pname.lower() or "terra" in pname.lower()):
-                    target_pids.add(proc.info['pid'])
-        except Exception:
-            pass
-
-        if not target_pids:
-            self._terra_append_log("未发现存活的陶瓦/辅助器进程。")
-            self._terra_helper_proc = None
-            self._set_terracotta_state("stopped")
-            return
-
-        self._terra_append_log(f"检测到残留进程 PID: {target_pids}，执行内核级清理...")
-
-        kernel32 = ctypes.windll.kernel32
-        PROCESS_TERMINATE = 1
-
-        for pid in target_pids:
-            h_process = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
-            if h_process:
-                success = kernel32.TerminateProcess(h_process, 1)
-                kernel32.CloseHandle(h_process)
-                if success:
-                    self._terra_append_log(f"✅ 成功强杀 PID: {pid}")
-                else:
-                    self._terra_append_log(f"❌ 强杀 PID: {pid} 失败")
+            # 核心：直接弹 UAC 提权，隐藏黑框执行
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", "cmd.exe", f"/c {cmd_str}", None, 0
+            )
+            
+            if ret > 32:
+                self._terra_append_log("✅ 已下发系统级强杀指令（请在弹出的 UAC 框点“是”）。")
             else:
-                self._terra_append_log(f"❌ 无法获取 PID: {pid} 的句柄")
+                self._terra_append_log("⚠️ 您取消了权限请求，高权限陶瓦可能残留。")
+        except Exception as e:
+            self._terra_append_log(f"提权强杀失败: {e}")
 
         self._terra_helper_proc = None
         self._set_terracotta_state("stopped")
